@@ -3,10 +3,12 @@ package tunnel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/Muster-dev/muster-fleet-cloud/pkg/crypto"
+	"github.com/Muster-dev/muster-fleet-cloud/pkg/e2e"
 	"github.com/Muster-dev/muster-fleet-cloud/pkg/protocol"
 )
 
@@ -18,9 +20,10 @@ type RemoteError struct {
 
 func (e *RemoteError) Error() string { return e.Code + ": " + e.Message }
 
-// Session is an authenticated CLI connection to the relay. Each session uses
-// a fresh ephemeral X25519 keypair; command payloads are end-to-end
-// encrypted to the agent's public key so the relay cannot read them.
+// Session is an authenticated CLI connection to the relay. Command payloads
+// are end-to-end encrypted between the CLI and the agent so the relay cannot
+// read them: with E2E v2 (Handshake + ExecHandshake) when the agent supports
+// it, else with v1 (NaCl box between the identity keys).
 type Session struct {
 	c          *Client
 	keys       *crypto.KeyPair
@@ -128,30 +131,90 @@ func (s *Session) roundTrip(ctx context.Context, f *protocol.Frame, timeout time
 	}
 }
 
-// AgentKey performs KEY_EXCHANGE with an agent and returns its public key.
-// The caller should pin it (trust on first use) — the key travels through
-// the relay, so pinning is what protects against a malicious relay swapping
-// keys on later sessions.
+// AgentKey performs a v1 KEY_EXCHANGE with an agent and returns its public
+// key. The caller should pin it (trust on first use) — the key travels
+// through the relay, so pinning is what protects against a malicious relay
+// swapping keys on later sessions.
+//
+// Deprecated: use Handshake, which also runs the E2E v2 handshake.
 func (s *Session) AgentKey(ctx context.Context, agent string) ([32]byte, error) {
-	var pub [32]byte
-	payload, _ := json.Marshal(protocol.KeyExchange{PublicKey: s.keys.PublicKeyBase64()})
-	f := protocol.NewFrame(protocol.MsgKeyExchange, NewRequestID(), s.Name(), agent, 0, payload)
-	err := s.roundTrip(ctx, f, 20*time.Second, func(r *protocol.Frame) (bool, error) {
+	ack, err := s.keyExchange(ctx, agent, NewRequestID(), protocol.KeyExchange{PublicKey: s.keys.PublicKeyBase64()})
+	if err != nil {
+		return [32]byte{}, err
+	}
+	pub, err := crypto.DecodePublicKey(ack.PublicKey)
+	if err != nil {
+		return pub, fmt.Errorf("agent public key: %w", err)
+	}
+	return pub, nil
+}
+
+func (s *Session) keyExchange(ctx context.Context, agent string, id [16]byte, kx protocol.KeyExchange) (*protocol.KeyExchange, error) {
+	payload, err := json.Marshal(kx)
+	if err != nil {
+		return nil, err
+	}
+	var ack protocol.KeyExchange
+	f := protocol.NewFrame(protocol.MsgKeyExchange, id, s.Name(), agent, 0, payload)
+	err = s.roundTrip(ctx, f, 20*time.Second, func(r *protocol.Frame) (bool, error) {
 		if r.MsgType != protocol.MsgKeyExchangeAck {
 			return false, nil
 		}
-		var kx protocol.KeyExchange
-		if err := json.Unmarshal(r.Payload, &kx); err != nil {
+		if err := json.Unmarshal(r.Payload, &ack); err != nil {
 			return true, fmt.Errorf("parse KEY_EXCHANGE_ACK: %w", err)
 		}
-		k, err := crypto.DecodePublicKey(kx.PublicKey)
-		if err != nil {
-			return true, fmt.Errorf("agent public key: %w", err)
-		}
-		pub = k
 		return true, nil
 	})
-	return pub, err
+	if err != nil {
+		return nil, err
+	}
+	return &ack, nil
+}
+
+// AgentHandshake is the outcome of KEY_EXCHANGE with an agent: the agent's
+// static identity (to check against pins before use) and, when the agent
+// answered with E2E v2, the in-progress v2 handshake. It is good for one
+// ExecHandshake.
+type AgentHandshake struct {
+	// Agent is the agent name the handshake was run with.
+	Agent string
+	// Static is the agent's identity. Static.KEM is nil for agents that do
+	// not support E2E v2.
+	Static e2e.AgentStatic
+	// V2 is true when the agent completed message 2 of the v2 handshake.
+	V2 bool
+
+	client *e2e.ClientHandshake
+	reply  *protocol.E2EKeyExchange
+	used   bool
+}
+
+// Handshake runs KEY_EXCHANGE with agent, offering E2E v2. Agents that only
+// speak v1 answer with their X25519 key (V2 false). An agent that
+// advertises v2 but does not complete the handshake is an error, never a
+// silent fall back to v1.
+func (s *Session) Handshake(ctx context.Context, agent string) (*AgentHandshake, error) {
+	id := NewRequestID()
+	ch, init, err := e2e.NewClientHandshake(s.keys, s.Name(), agent, id)
+	if err != nil {
+		return nil, err
+	}
+	ack, err := s.keyExchange(ctx, agent, id, protocol.KeyExchange{PublicKey: s.keys.PublicKeyBase64(), E2E: init})
+	if err != nil {
+		return nil, err
+	}
+	st, err := e2e.ParseAgentStatic(ack)
+	if err != nil {
+		return nil, err
+	}
+	hs := &AgentHandshake{Agent: agent, Static: st}
+	if st.KEM != nil {
+		if ack.E2E.Ephemeral == "" || ack.E2E.KEMCiphertext == "" {
+			return nil, fmt.Errorf("agent %s supports end-to-end encryption v2 but did not complete the handshake (see the agent log)", agent)
+		}
+		hs.V2, hs.client, hs.reply = true, ch, ack.E2E
+	}
+	return hs, nil
 }
 
 // Ping sends a HEARTBEAT to an agent through the relay and waits for its ack.
@@ -176,45 +239,113 @@ func (s *Session) ListAgents(ctx context.Context) (json.RawMessage, error) {
 	return out, err
 }
 
-// Exec sends an encrypted COMMAND to agent and streams output lines to out
-// until COMMAND_RESULT. Replies must be encrypted by agentPub; anything else
-// is rejected.
+// Exec sends a COMMAND sealed with E2E v1 to agent and streams output lines
+// to out until COMMAND_RESULT. Replies must be encrypted by agentPub;
+// anything else is rejected.
 //
 // If ctx is cancelled while the command runs, Exec sends COMMAND_CANCEL
 // (same request ID), keeps streaming for up to CancelGrace while the agent
 // stops the command, and returns protocol.ExitCancelled with ctx.Err(). The
 // session must not be reused after a cancelled Exec.
+//
+// Deprecated: use Handshake + ExecHandshake, which use E2E v2 (forward
+// secrecy, post-quantum key exchange) when the agent supports it.
 func (s *Session) Exec(ctx context.Context, agent string, agentPub [32]byte, req protocol.CommandRequest, out func(protocol.StreamLine)) (int, error) {
+	return s.run(ctx, agent, req, s.v1Records(agentPub), out)
+}
+
+// ExecHandshake is Exec over a handshake from Handshake, whose Static keys
+// the caller has checked against its pins. With a v2 handshake the command
+// and every reply are E2E v2 records; otherwise the command is sealed with
+// v1 and marked as coming from a v2-capable CLI, so a v2 agent refuses it
+// if the handshake was downgraded in transit.
+func (s *Session) ExecHandshake(ctx context.Context, hs *AgentHandshake, req protocol.CommandRequest, out func(protocol.StreamLine)) (int, error) {
+	if hs == nil || hs.used {
+		return 0, errors.New("handshake already used: run Handshake again for each command")
+	}
+	hs.used = true
+	if !hs.V2 {
+		req.E2EV2 = true
+		return s.run(ctx, hs.Agent, req, s.v1Records(hs.Static.X25519), out)
+	}
+	sess, err := hs.client.Finish(hs.Static, hs.reply)
+	if err != nil {
+		return 0, err
+	}
+	return s.run(ctx, hs.Agent, req, v2Records(sess), out)
+}
+
+// records abstracts how one command's frames are protected.
+type records struct {
+	v2 bool
+	// seal fills f.Payload (and flags) for the COMMAND or COMMAND_CANCEL.
+	seal func(f *protocol.Frame, plaintext []byte) error
+	// open authenticates a reply and returns its plaintext.
+	open func(f *protocol.Frame) ([]byte, error)
+}
+
+func (s *Session) v1Records(agentPub [32]byte) records {
+	return records{
+		seal: func(f *protocol.Frame, plaintext []byte) error {
+			if f.MsgType == protocol.MsgCommandCancel {
+				return nil // v1 cancels are empty
+			}
+			sealed, err := crypto.Seal(plaintext, &agentPub, s.keys)
+			if err != nil {
+				return err
+			}
+			f.Payload = sealed
+			f.Flags |= protocol.FlagEncrypted
+			return nil
+		},
+		open: func(r *protocol.Frame) ([]byte, error) {
+			if !r.IsEncrypted() {
+				return nil, fmt.Errorf("agent sent an unencrypted %s", protocol.MsgTypeName(r.MsgType))
+			}
+			sender, pt, err := crypto.Open(r.Payload, s.keys)
+			if err != nil {
+				return nil, fmt.Errorf("decrypt %s: %w", protocol.MsgTypeName(r.MsgType), err)
+			}
+			if !crypto.KeysEqual(sender, agentPub) {
+				return nil, fmt.Errorf("%s was not sent by the expected agent key", protocol.MsgTypeName(r.MsgType))
+			}
+			return pt, nil
+		},
+	}
+}
+
+func v2Records(sess *e2e.Session) records {
+	return records{
+		v2:   true,
+		seal: sess.Seal,
+		open: func(r *protocol.Frame) ([]byte, error) {
+			pt, err := sess.Open(r)
+			if err != nil {
+				return nil, fmt.Errorf("agent reply: %w", err)
+			}
+			return pt, nil
+		},
+	}
+}
+
+func (s *Session) run(ctx context.Context, agent string, req protocol.CommandRequest, rec records, out func(protocol.StreamLine)) (int, error) {
 	req.Timestamp = time.Now().Unix()
 	req.PersistentKey = s.persistent
 	plain, err := json.Marshal(req)
 	if err != nil {
 		return 0, err
 	}
-	sealed, err := crypto.Seal(plain, &agentPub, s.keys)
+	reqID := NewRequestID()
+	f := protocol.NewFrame(protocol.MsgCommand, reqID, s.Name(), agent, 0, nil)
+	err = rec.seal(f, plain)
+	clear(plain)
 	if err != nil {
 		return 0, err
 	}
-	reqID := NewRequestID()
-	f := protocol.NewFrame(protocol.MsgCommand, reqID, s.Name(), agent, protocol.FlagEncrypted, sealed)
 
 	hctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.c.Heartbeat(hctx, 30*time.Second)
-
-	open := func(r *protocol.Frame) ([]byte, error) {
-		if !r.IsEncrypted() {
-			return nil, fmt.Errorf("agent sent an unencrypted %s", protocol.MsgTypeName(r.MsgType))
-		}
-		sender, pt, err := crypto.Open(r.Payload, s.keys)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt %s: %w", protocol.MsgTypeName(r.MsgType), err)
-		}
-		if !crypto.KeysEqual(sender, agentPub) {
-			return nil, fmt.Errorf("%s was not sent by the expected agent key", protocol.MsgTypeName(r.MsgType))
-		}
-		return pt, nil
-	}
 
 	if err := ctx.Err(); err != nil {
 		return protocol.ExitCancelled, err
@@ -253,6 +384,9 @@ func (s *Session) Exec(ctx context.Context, agent string, agentPub [32]byte, req
 			done = nil
 			cancelled = true
 			cf := protocol.NewFrame(protocol.MsgCommandCancel, reqID, s.Name(), agent, 0, nil)
+			if err := rec.seal(cf, nil); err != nil {
+				return protocol.ExitCancelled, ctx.Err()
+			}
 			if err := s.c.SendFrame(cf); err != nil {
 				return protocol.ExitCancelled, ctx.Err()
 			}
@@ -288,8 +422,15 @@ func (s *Session) Exec(ctx context.Context, agent string, agentPub [32]byte, req
 			var ep protocol.ErrorPayload
 			_ = json.Unmarshal(r.Payload, &ep)
 			return 0, &RemoteError{Code: ep.Code, Message: ep.Message}
+		case protocol.MsgCommandAck:
+			// v2 acks are records too: open them to keep the sequence.
+			if rec.v2 {
+				if _, err := rec.open(r); err != nil {
+					return 0, err
+				}
+			}
 		case protocol.MsgStreamData:
-			pt, err := open(r)
+			pt, err := rec.open(r)
 			if err != nil {
 				return 0, err
 			}
@@ -298,7 +439,7 @@ func (s *Session) Exec(ctx context.Context, agent string, agentPub [32]byte, req
 				out(line)
 			}
 		case protocol.MsgCommandResult:
-			pt, err := open(r)
+			pt, err := rec.open(r)
 			if err != nil {
 				return 0, err
 			}
@@ -311,11 +452,14 @@ func (s *Session) Exec(ctx context.Context, agent string, agentPub [32]byte, req
 			}
 			return res.ExitCode, nil
 		case protocol.MsgCommandError:
+			// The agent answers in plaintext when it could not decrypt the
+			// command (no session yet). Such an error can only fail the
+			// command, never report success.
 			var ep protocol.ErrorPayload
 			pt := r.Payload
 			if r.IsEncrypted() {
 				var err error
-				if pt, err = open(r); err != nil {
+				if pt, err = rec.open(r); err != nil {
 					return 0, err
 				}
 			}

@@ -106,6 +106,7 @@ func printUsage() {
 	fmt.Println("  --org ORG         Optional: fail unless the token belongs to this org")
 	fmt.Println("  --agent NAME      Target agent name")
 	fmt.Println("  --accept-new-key  Accept a changed agent public key (after an agent was re-installed)")
+	fmt.Println("  --require-e2e-v2  Refuse agents without end-to-end encryption v2 (env MUSTER_CLOUD_REQUIRE_E2E_V2=1)")
 	fmt.Println()
 	fmt.Println("Exec/Push flags:")
 	fmt.Println("  --cmd COMMAND     Command to execute (exec only)")
@@ -117,8 +118,10 @@ func printUsage() {
 	fmt.Println("Ctrl+C / SIGTERM during exec or push asks the agent to stop the command")
 	fmt.Println("(its whole process group) and exits 130. A second Ctrl+C exits at once.")
 	fmt.Println()
-	fmt.Println("Commands are sealed with a long-lived CLI key (~/.muster/cloud_keys, env")
-	fmt.Println("MUSTER_CLOUD_KEY_DIR) that agents pin per CLI token; 'whoami' prints it.")
+	fmt.Println("Commands are end-to-end encrypted (v2: forward secret, X25519 + ML-KEM-768;")
+	fmt.Println("v1 only for agents that do not support v2). The CLI is identified by a")
+	fmt.Println("long-lived key (~/.muster/cloud_keys, env MUSTER_CLOUD_KEY_DIR) that agents")
+	fmt.Println("pin per CLI token; 'whoami' prints it.")
 }
 
 type common struct {
@@ -128,6 +131,7 @@ type common struct {
 	org          string
 	agent        string
 	acceptNewKey bool
+	requireV2    bool
 }
 
 func newFlagSet(name string, c *common) *flag.FlagSet {
@@ -138,6 +142,7 @@ func newFlagSet(name string, c *common) *flag.FlagSet {
 	fs.StringVar(&c.org, "org", "", "expected org ID (optional)")
 	fs.StringVar(&c.agent, "agent", "", "target agent name")
 	fs.BoolVar(&c.acceptNewKey, "accept-new-key", false, "accept a changed agent public key")
+	fs.BoolVar(&c.requireV2, "require-e2e-v2", false, "refuse agents without end-to-end encryption v2")
 	return fs
 }
 
@@ -188,37 +193,36 @@ func (c *common) dial(ctx context.Context) (*tunnel.Session, error) {
 	return s, nil
 }
 
-// agentKey gets the agent's public key and checks it against the pin file
-// (trust on first use).
-func (c *common) agentKey(ctx context.Context, s *tunnel.Session) ([32]byte, error) {
-	pub, err := s.AgentKey(ctx, c.agent)
+// handshake runs the key exchange (E2E v2 when the agent supports it) and
+// checks the agent's keys against the pin file (trust on first use).
+func (c *common) handshake(ctx context.Context, s *tunnel.Session) (*tunnel.AgentHandshake, error) {
+	hs, err := s.Handshake(ctx, c.agent)
 	if err != nil {
-		return pub, err
+		return nil, err
 	}
 	urls, _ := tunnel.NormalizeRelayURL(c.relay)
 	path := config.KnownAgentsPath()
 	known, err := config.LoadKnownAgents(path)
 	if err != nil {
-		return pub, err
+		return nil, err
 	}
-	key := config.KnownAgentKey(urls.WS, s.OrgID(), c.agent)
-	b64 := base64.StdEncoding.EncodeToString(pub[:])
-	switch pinned, ok := known[key]; {
-	case !ok:
-		fmt.Fprintf(os.Stderr, "muster-tunnel: pinning key for agent %s (%s)\n", c.agent, crypto.Fingerprint(pub))
-	case pinned == b64:
-		return pub, nil
-	case !c.acceptNewKey:
-		old, _ := crypto.DecodePublicKey(pinned)
-		return pub, fmt.Errorf("agent %s public key CHANGED (pinned %s, now %s). If the agent was re-installed, re-run with --accept-new-key; otherwise the relay may be tampering with traffic", c.agent, crypto.Fingerprint(old), crypto.Fingerprint(pub))
-	default:
-		fmt.Fprintf(os.Stderr, "muster-tunnel: replacing pinned key for agent %s (%s)\n", c.agent, crypto.Fingerprint(pub))
+	requireV2 := c.requireV2 || os.Getenv("MUSTER_CLOUD_REQUIRE_E2E_V2") == "1"
+	changed, notes, err := pinAgent(known,
+		config.KnownAgentKey(urls.WS, s.OrgID(), c.agent),
+		config.KnownAgentKEMKey(urls.WS, s.OrgID(), c.agent),
+		c.agent, hs.Static, c.acceptNewKey, requireV2)
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, "muster-tunnel: "+n)
 	}
-	known[key] = b64
-	if err := config.SaveKnownAgents(path, known); err != nil {
-		return pub, fmt.Errorf("save pinned key: %w", err)
+	if err != nil {
+		return nil, err
 	}
-	return pub, nil
+	if changed {
+		if err := config.SaveKnownAgents(path, known); err != nil {
+			return nil, fmt.Errorf("save pinned key: %w", err)
+		}
+	}
+	return hs, nil
 }
 
 func printLine(l protocol.StreamLine) {
@@ -279,11 +283,11 @@ func cmdExec(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	pub, err := c.agentKey(ctx, s)
+	hs, err := c.handshake(ctx, s)
 	if err != nil {
 		return err
 	}
-	code, err := s.Exec(ctx, c.agent, pub, protocol.CommandRequest{Action: "exec", Command: cmd, Env: env.vars, Cwd: cwd, Stream: true}, printLine)
+	code, err := s.ExecHandshake(ctx, hs, protocol.CommandRequest{Action: "exec", Command: cmd, Env: env.vars, Cwd: cwd, Stream: true}, printLine)
 	return execOutcome(code, err)
 }
 
@@ -310,11 +314,11 @@ func cmdPush(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	pub, err := c.agentKey(ctx, s)
+	hs, err := c.handshake(ctx, s)
 	if err != nil {
 		return err
 	}
-	code, err := s.Exec(ctx, c.agent, pub, protocol.CommandRequest{Action: "push_hook", Command: string(script), Env: env.vars, Cwd: cwd, Stream: true}, printLine)
+	code, err := s.ExecHandshake(ctx, hs, protocol.CommandRequest{Action: "push_hook", Command: string(script), Env: env.vars, Cwd: cwd, Stream: true}, printLine)
 	return execOutcome(code, err)
 }
 
