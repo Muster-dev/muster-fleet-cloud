@@ -27,7 +27,7 @@ This repo contains the **agent** and **tunnel** (client-side binaries). The rela
                   +---------------+
 ```
 
-**muster-tunnel** sends commands from your laptop. The relay routes them over WebSocket. **muster-agent** receives commands on the remote machine and executes muster locally. Payloads are end-to-end encrypted (X25519 + XSalsa20-Poly1305) -- the relay cannot read command content.
+**muster-tunnel** sends commands from your laptop. The relay routes them over WebSocket. **muster-agent** receives commands on the remote machine and executes muster locally. Payloads are end-to-end encrypted -- the relay cannot read command content. Protocol v2 uses a forward-secret hybrid X25519 + ML-KEM-768 handshake with ChaCha20-Poly1305 records ([docs/E2E-PROTOCOL.md](docs/E2E-PROTOCOL.md)). It falls back to v1 (X25519 + XSalsa20-Poly1305) only for peers that do not support v2.
 
 ## Binaries
 
