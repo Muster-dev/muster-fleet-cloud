@@ -84,12 +84,23 @@ func KnownAgentsPath() string {
 }
 
 // KnownAgents maps "<relay>|<org>|<agent>" to a base64 X25519 public key
-// (trust on first use, like SSH known_hosts).
+// (trust on first use, like SSH known_hosts). Agents that support
+// end-to-end encryption v2 also have "<relay>|<org>|<agent>|mlkem768"
+// mapped to their base64 ML-KEM-768 encapsulation key; the two are pinned
+// together, and once the second exists the CLI refuses to fall back to v1
+// for that agent. (Separate entries keep the file readable by older
+// muster-tunnel versions, which ignore keys they do not look up.)
 type KnownAgents map[string]string
 
 // KnownAgentKey builds the KnownAgents map key.
 func KnownAgentKey(relayWS, orgID, agent string) string {
 	return relayWS + "|" + orgID + "|" + agent
+}
+
+// KnownAgentKEMKey builds the KnownAgents map key of an agent's pinned
+// ML-KEM-768 key.
+func KnownAgentKEMKey(relayWS, orgID, agent string) string {
+	return KnownAgentKey(relayWS, orgID, agent) + "|mlkem768"
 }
 
 // LoadKnownAgents reads the pin file; missing file → empty map.

@@ -146,3 +146,22 @@ func TestLargePayloadEncodeDecode(t *testing.T) {
 		t.Error("large payload mismatch after encode/decode round-trip")
 	}
 }
+
+func FuzzDecode(f *testing.F) {
+	f.Add(Encode(NewFrame(MsgCommand, [16]byte{1}, "cli-1", "prod-1", FlagEncrypted|FlagE2EV2, []byte("payload"))))
+	f.Add([]byte{})
+	f.Add(make([]byte, HeaderSize))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		fr, err := Decode(data)
+		if err != nil {
+			return
+		}
+		// A decoded frame re-encodes to the bytes it was decoded from
+		// (minus trailing garbage and the reserved bytes).
+		out := Encode(fr)
+		n := HeaderSize + len(fr.Payload)
+		if len(out) != n || !bytes.Equal(out[:87], data[:87]) || !bytes.Equal(out[HeaderSize:], data[HeaderSize:n]) {
+			t.Fatalf("round trip mismatch")
+		}
+	})
+}

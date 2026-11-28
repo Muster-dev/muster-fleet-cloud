@@ -19,6 +19,11 @@ type CommandRequest struct {
 	// identity key (rather than a per-session one). Agents pin such keys per
 	// CLI token; see docs/protocol.md "CLI key pinning".
 	PersistentKey bool `json:"persistent_key,omitempty"`
+	// E2EV2 is set by CLIs that support end-to-end encryption v2 when they
+	// fall back to v1 sealing (the agent did not offer v2). It travels inside
+	// the v1 box, so the relay cannot strip it: a v2 agent that receives it
+	// knows the handshake was downgraded in transit and refuses the command.
+	E2EV2 bool `json:"e2e_v2,omitempty"`
 }
 
 // StreamLine is the (encrypted) payload of a STREAM_DATA frame.

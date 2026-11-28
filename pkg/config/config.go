@@ -29,6 +29,11 @@ type AgentConfig struct {
 	// already pinned (muster-agent trust add) are accepted; "off": no
 	// checks. See docs/protocol.md.
 	CLIKeyPolicy string `json:"cli_key_policy,omitempty"`
+	// RequireE2EV2 refuses commands sealed with end-to-end encryption v1
+	// (no forward secrecy). Off by default so CLIs older than v2 keep
+	// working; turn it on once every muster-tunnel that talks to this
+	// machine has been upgraded. See docs/E2E-PROTOCOL.md.
+	RequireE2EV2 bool `json:"require_e2e_v2,omitempty"`
 
 	ReconnectBaseDelay string `json:"reconnect_base_delay,omitempty"`
 	ReconnectMaxDelay  string `json:"reconnect_max_delay,omitempty"`

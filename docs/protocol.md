@@ -10,6 +10,13 @@ machines). It authenticates connections, tracks online agents per org, and
 forwards frames within an org. Command payloads are end-to-end encrypted
 between CLI and agent, so the relay cannot read them.
 
+> **End-to-end encryption v2** (muster-fleet-cloud v0.5.0): a forward-secret,
+> hybrid post-quantum (X25519 + ML-KEM-768) handshake carried in
+> `KEY_EXCHANGE`/`KEY_EXCHANGE_ACK`/`COMMAND`, with authenticated frame headers
+> and sequence-numbered replies. Frames, message types and the relay are
+> unchanged; v2 payloads carry the new flag `0x10`. Specified separately in
+> [E2E-PROTOCOL.md](E2E-PROTOCOL.md).
+>
 > **v1.2 changes from v1.1** (muster-fleet-cloud v0.3.1, muster-cloud relay
 > with SESSION_INFO support): remote cancel (`COMMAND_CANCEL`), relay → agent
 > session notifications (`SESSION_INFO`, `SESSION_CLOSED`), agent-controlled
@@ -67,6 +74,7 @@ The relay knows each connection's org from its credential.
 | 0x02 | `FlagCompressed`      | Reserved                              |
 | 0x04 | `FlagStreamContinued` | More STREAM_DATA frames follow        |
 | 0x08 | `FlagStreamEnd`       | Final stream frame                    |
+| 0x10 | `FlagE2EV2`           | Payload is an E2E v2 record (with 0x01; see [E2E-PROTOCOL.md](E2E-PROTOCOL.md)) |
 
 ---
 
@@ -206,7 +214,7 @@ After AUTH_RESPONSE an agent sends AGENT_HELLO (also within 5 seconds):
   "mode": "muster", "project_dir": true,
   "allowed_commands": ["muster deploy", "muster status"],
   "allow_shell": false,
-  "features": ["cancel", "caller-env", "cli-key-pinning"] }
+  "features": ["cancel", "caller-env", "e2e-v2", "cli-key-pinning"] }
 ```
 
 The last five fields are new in v1.2 (older agents omit them):
@@ -217,7 +225,7 @@ The last five fields are new in v1.2 (older agents omit them):
 | `project_dir`      | A project directory is configured **and exists**. The path is never sent |
 | `allowed_commands` | The exec allowlist (word-prefix entries, see [Agent command policy](#agent-command-policy)) |
 | `allow_shell`      | `exec` runs through `bash -c` with no allowlist |
-| `features`         | `cancel` (honours COMMAND_CANCEL / SESSION_CLOSED), `caller-env`, `cli-key-pinning` (policy is not `off`) |
+| `features`         | `cancel` (honours COMMAND_CANCEL / SESSION_CLOSED), `caller-env`, `e2e-v2` (v0.5.0; informational only, since it passes through the relay), `cli-key-pinning` (policy is not `off`) |
 
 The relay validates `public_key`, records the metadata on the node (lists
 are capped at 64 entries of 200 bytes), marks the agent online and replies
@@ -285,6 +293,12 @@ agent that did not report it).
 ---
 
 ## End-to-End Encryption
+
+> This section describes **E2E v1**. It is still used with peers that do not
+> support v2 (agents and tunnels before v0.5.0). Peers that both support v2
+> use [E2E v2](E2E-PROTOCOL.md) instead, which adds forward secrecy,
+> post-quantum key exchange and authenticated headers. A v2 ACK adds an
+> `"e2e"` object to the KEY_EXCHANGE payloads below, which v1 peers ignore.
 
 - Key agreement **X25519**, authenticated encryption **NaCl box**
   (XSalsa20-Poly1305).
@@ -484,9 +498,13 @@ agent stops instead of retrying, and `muster-agent run` exits 1.
                        "muster history", "muster --version", "muster hooks verify"],
   "allow_shell": false,
   "allow_plaintext": false,
-  "cli_key_policy": "tofu"
+  "cli_key_policy": "tofu",
+  "require_e2e_v2": false
 }
 ```
+
+`require_e2e_v2` (v0.5.0) refuses commands sealed with E2E v1. The agent's
+ML-KEM-768 key is `keys/identity.mlkem`, created on first start.
 
 `cli_key_policy` is new in v1.2 (`tofu` when absent; `join --cli-key-policy`
 sets it). Pinned CLI keys live in `trusted_clis.json` next to the config.
@@ -534,6 +552,10 @@ logged on v1.1 agents ("unhandled message type").
 
 Default allowlist changes apply only to configs written by `join` after the
 upgrade.
+
+For E2E v2 (v0.5.0) compatibility, see the matrix in
+[E2E-PROTOCOL.md](E2E-PROTOCOL.md#negotiation-downgrade-protection-and-compatibility).
+Both directions of v0.5.0 ↔ v0.4.x keep working with v1.
 
 ## Token prefixes
 

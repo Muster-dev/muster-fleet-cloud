@@ -51,6 +51,11 @@ const (
 	FlagCompressed      uint8 = 0x02
 	FlagStreamContinued uint8 = 0x04
 	FlagStreamEnd       uint8 = 0x08
+	// FlagE2EV2 marks a payload sealed with end-to-end encryption v2 (see
+	// docs/E2E-PROTOCOL.md). It is always set together with FlagEncrypted.
+	// The relay forwards flags untouched; peers that never negotiated v2
+	// never receive it.
+	FlagE2EV2 uint8 = 0x10
 )
 
 // Error codes (in MsgError payloads)
