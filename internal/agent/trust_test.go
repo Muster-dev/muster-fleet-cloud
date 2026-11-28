@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Muster-dev/muster-fleet-cloud/pkg/config"
@@ -77,5 +78,46 @@ func TestTrustStoreStrict(t *testing.T) {
 	}
 	if _, err := ts.Check("strict", "tok_a", "a", k.PublicKey, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTrustE2EVersionPinning(t *testing.T) {
+	ts := NewTrustStore(filepath.Join(t.TempDir(), "trusted_clis.json"))
+	k, _ := crypto.GenerateKeyPair()
+	// Pinned under v1, then upgraded by the first v2 command.
+	if d, err := ts.CheckE2E("tofu", "tok_a", "a", k.PublicKey, true, 1); err != nil || d != TrustPinned {
+		t.Fatalf("pin: %v %v", d, err)
+	}
+	if _, err := ts.CheckE2E("tofu", "tok_a", "a", k.PublicKey, true, 1); err != nil {
+		t.Fatalf("v1 before v2: %v", err)
+	}
+	if _, err := ts.CheckE2E("tofu", "tok_a", "a", k.PublicKey, true, 2); err != nil {
+		t.Fatalf("v2: %v", err)
+	}
+	if _, err := ts.Check("tofu", "tok_a", "a", k.PublicKey, true); err == nil || !strings.Contains(err.Error(), "downgrade") {
+		t.Fatalf("v1 after v2 allowed: %v", err)
+	}
+	// Pinned directly under v2.
+	if _, err := ts.CheckE2E("tofu", "tok_b", "b", k.PublicKey, true, 2); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := ts.List()
+	for _, e := range list {
+		if e.E2EVersion != 2 {
+			t.Fatalf("%s: e2e version %d", e.TokenID, e.E2EVersion)
+		}
+	}
+	if _, err := ts.Check("strict", "tok_b", "b", k.PublicKey, true); err == nil {
+		t.Fatal("strict: v1 after v2 allowed")
+	}
+	// Policy off ignores it; reset forgets it.
+	if _, err := ts.Check("off", "tok_b", "b", k.PublicKey, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ts.Reset("tok_b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ts.Check("tofu", "tok_b", "b", k.PublicKey, true); err != nil {
+		t.Fatalf("after reset: %v", err)
 	}
 }

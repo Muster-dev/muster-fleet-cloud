@@ -150,7 +150,7 @@ func TestExecutorPushModeAndShell(t *testing.T) {
 }
 
 func TestReplayCache(t *testing.T) {
-	c := newReplayCache(MaxClockSkew)
+	c := newReplayCache[[24]byte](MaxClockSkew)
 	var n [24]byte
 	n[0] = 1
 	if !c.add(n) {

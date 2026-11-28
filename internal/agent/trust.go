@@ -22,6 +22,10 @@ type TrustedCLI struct {
 	PinnedAt  time.Time `json:"pinned_at"`
 	// Source is "tofu" (pinned on first use) or "manual" (trust add).
 	Source string `json:"source"`
+	// E2EVersion is the highest end-to-end encryption version this CLI has
+	// used (2 once it ran a v2 handshake). From then on, v1-sealed commands
+	// under this token are refused as a downgrade. Older agents ignore it.
+	E2EVersion int `json:"e2e_version,omitempty"`
 }
 
 // TrustStore pins CLI identity keys per CLI token ID (trusted_clis.json next
@@ -142,15 +146,21 @@ const (
 	TrustUnpinned                      // allowed without a pin (ephemeral key or unknown token, tofu)
 )
 
-// Check applies policy to a command sealed with key, sent by a CLI that the
-// relay says authenticated with tokenID. persistent is the CLI's claim that
-// key is its long-lived identity key.
+// Check is CheckE2E for a command sealed with E2E v1.
+func (t *TrustStore) Check(policy, tokenID, tokenName string, key [32]byte, persistent bool) (TrustDecision, error) {
+	return t.CheckE2E(policy, tokenID, tokenName, key, persistent, 1)
+}
+
+// CheckE2E applies policy to a command sealed with key, sent by a CLI that
+// the relay says authenticated with tokenID. persistent is the CLI's claim
+// that key is its long-lived identity key; e2eVersion is the end-to-end
+// encryption version the command arrived with.
 //
 // tofu: a pinned token must use its pinned key; an unpinned token's first
 // persistent key is pinned; ephemeral keys of unpinned tokens (v0.3 CLIs)
 // are allowed. strict: only pinned token+key pairs are allowed. off: always
-// allowed.
-func (t *TrustStore) Check(policy, tokenID, tokenName string, key [32]byte, persistent bool) (TrustDecision, error) {
+// allowed. Under tofu and strict, a pin that has seen E2E v2 refuses v1.
+func (t *TrustStore) CheckE2E(policy, tokenID, tokenName string, key [32]byte, persistent bool, e2eVersion int) (TrustDecision, error) {
 	if policy == config.CLIKeyPolicyOff {
 		return TrustAllowed, nil
 	}
@@ -170,6 +180,16 @@ func (t *TrustStore) Check(policy, tokenID, tokenName string, key [32]byte, pers
 	b64 := base64.StdEncoding.EncodeToString(key[:])
 	if pin, ok := m[tokenID]; ok {
 		if pin.Key == b64 {
+			switch {
+			case e2eVersion < 2 && pin.E2EVersion >= 2:
+				return 0, fmt.Errorf("CLI token %s has used end-to-end encryption v2 before but this command used v1: refusing a possible downgrade (if that CLI was really downgraded to an old muster-tunnel, run 'muster-agent trust reset %s')", tokenID, tokenID)
+			case e2eVersion >= 2 && pin.E2EVersion < 2:
+				pin.E2EVersion = e2eVersion
+				m[tokenID] = pin
+				if err := t.save(m); err != nil {
+					return 0, fmt.Errorf("save trusted CLI key: %w", err)
+				}
+			}
 			return TrustAllowed, nil
 		}
 		old, _ := crypto.DecodePublicKey(pin.Key)
@@ -183,7 +203,11 @@ func (t *TrustStore) Check(policy, tokenID, tokenName string, key [32]byte, pers
 	if !persistent {
 		return TrustUnpinned, nil
 	}
-	m[tokenID] = TrustedCLI{TokenID: tokenID, TokenName: tokenName, Key: b64, PinnedAt: time.Now().UTC(), Source: "tofu"}
+	pin := TrustedCLI{TokenID: tokenID, TokenName: tokenName, Key: b64, PinnedAt: time.Now().UTC(), Source: "tofu"}
+	if e2eVersion >= 2 {
+		pin.E2EVersion = e2eVersion
+	}
+	m[tokenID] = pin
 	if err := t.save(m); err != nil {
 		return 0, fmt.Errorf("save trusted CLI key: %w", err)
 	}

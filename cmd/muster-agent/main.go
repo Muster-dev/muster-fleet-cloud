@@ -189,6 +189,16 @@ func cmdStatus(args []string) {
 	if keys, err := crypto.LoadKeyPair(config.KeyDirFor(*configPath)); err == nil {
 		fmt.Printf("Key:        %s\n", crypto.Fingerprint(keys.PublicKey))
 	}
+	if kem, err := crypto.LoadKEMKey(config.KeyDirFor(*configPath)); err == nil {
+		fmt.Printf("PQ key:     %s (ML-KEM-768, end-to-end encryption v2)\n", crypto.KEMFingerprint(kem.EncapsulationKey().Bytes()))
+	} else {
+		fmt.Printf("PQ key:     none yet (created on the next start; until then only end-to-end encryption v1)\n")
+	}
+	if cfg.RequireE2EV2 {
+		fmt.Printf("E2E:        v2 required (require_e2e_v2)\n")
+	} else {
+		fmt.Printf("E2E:        v2, v1 accepted from older CLIs (set require_e2e_v2 to refuse v1)\n")
+	}
 	policy := cfg.CLIKeyPolicy
 	if policy == "" {
 		policy = config.CLIKeyPolicyTOFU
@@ -258,13 +268,17 @@ func cmdTrust(args []string) {
 			return
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "TOKEN ID\tNAME\tKEY\tPINNED\tSOURCE")
+		fmt.Fprintln(tw, "TOKEN ID\tNAME\tKEY\tPINNED\tSOURCE\tE2E")
 		for _, e := range list {
 			fp := "?"
 			if k, err := crypto.DecodePublicKey(e.Key); err == nil {
 				fp = crypto.Fingerprint(k)
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.TokenID, e.TokenName, fp, e.PinnedAt.Format("2006-01-02 15:04"), e.Source)
+			e2e := "v1"
+			if e.E2EVersion >= 2 {
+				e2e = fmt.Sprintf("v%d", e.E2EVersion)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.TokenID, e.TokenName, fp, e.PinnedAt.Format("2006-01-02 15:04"), e.Source, e2e)
 		}
 		_ = tw.Flush()
 	case "add":
