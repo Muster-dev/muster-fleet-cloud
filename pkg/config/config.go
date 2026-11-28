@@ -93,6 +93,11 @@ func DefaultAllowedCommands() []string {
 		"muster hooks verify",
 		"muster hooks status",
 		"muster restart",
+		// Progressive delivery (muster 0.8): read rollout state, then
+		// promote or abort a paused canary / blue-green rollout.
+		"muster rollout status",
+		"muster promote",
+		"muster abort",
 	}
 }
 
