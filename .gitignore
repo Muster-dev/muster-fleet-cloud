@@ -2,6 +2,7 @@
 /muster-agent
 /muster-cloud
 /muster-tunnel
+/muster-crypt
 *.exe
 dist/
 
@@ -24,3 +25,4 @@ coverage.out
 # Config (local dev)
 *.db
 *.sqlite
+/muster-crypt

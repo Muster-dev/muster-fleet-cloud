@@ -33,6 +33,7 @@ This repo contains the **agent** and **tunnel** (client-side binaries). The rela
 
 - **muster-agent** -- Daemon that runs on each remote machine. Maintains a persistent WebSocket connection to the relay, receives commands, executes them locally via muster, and streams output back.
 - **muster-tunnel** -- CLI helper invoked by `muster fleet` and `muster group` on your laptop. Logs in with the device flow (`login`), connects to the relay, sends end-to-end encrypted commands (`exec`, `push`, `ping`), and prints streamed output. Also lists connected agents.
+- **muster-crypt** -- Encryption helper behind `muster env` (repo-stored secrets). Hybrid X25519 + ML-KEM-768 wrapping of a per-file data key, XChaCha20-Poly1305 per value, file MAC. Reads requests as JSON on stdin; secrets never go in argv ([docs/ENVCRYPT.md](docs/ENVCRYPT.md)).
 
 ## Install
 
@@ -288,6 +289,7 @@ These packages are exported for use by the relay server and other tools:
 | `pkg/protocol` | MTP frames, message types, auth/hello/command payload types, name validation |
 | `pkg/tunnel` | WebSocket transport (size limits, deadlines), relay client, reconnect loop, CLI `Session` (key exchange, encrypted exec) |
 | `pkg/crypto` | X25519 key pairs, NaCl box, `Seal`/`Open` with embedded sender key |
+| `pkg/envcrypt` | muster env secrets file: hybrid recipient wrapping, per-value AEAD, file MAC, `mstpub1`/`mstsec1` keys |
 | `pkg/config` | Agent config, CLI credential file, pinned agent keys, atomic 0600 writes |
 
 ## License
