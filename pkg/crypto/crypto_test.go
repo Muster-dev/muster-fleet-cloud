@@ -178,3 +178,31 @@ func TestLoadOrCreateKeyPairConcurrent(t *testing.T) {
 		t.Fatalf("key file: %v %v", st, err)
 	}
 }
+
+func TestLoadOrCreateKEMKey(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	dk, err := LoadOrCreateKEMKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(filepath.Join(dir, KEMKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0600 {
+		t.Fatalf("mode %v", st.Mode().Perm())
+	}
+	again, err := LoadOrCreateKEMKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dk.EncapsulationKey().Bytes(), again.EncapsulationKey().Bytes()) {
+		t.Fatal("reload produced a different key")
+	}
+	if err := os.WriteFile(filepath.Join(dir, KEMKeyFile), []byte("short"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateKEMKey(dir); err == nil {
+		t.Fatal("corrupt key silently replaced")
+	}
+}

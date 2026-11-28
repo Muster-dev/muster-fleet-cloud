@@ -61,8 +61,11 @@ func KeysEqual(a, b [32]byte) bool {
 // Fingerprint returns a short human-readable fingerprint of a public key
 // (first 16 bytes of its SHA-256, hex, grouped) for display.
 func Fingerprint(pub [32]byte) string {
+	return fingerprintSum(sha256.Sum256(pub[:]))
+}
+
+func fingerprintSum(sum [32]byte) string {
 	const hexdigits = "0123456789abcdef"
-	sum := sha256.Sum256(pub[:])
 	b := make([]byte, 0, 16*3)
 	for i := 0; i < 16; i++ {
 		if i > 0 && i%2 == 0 {

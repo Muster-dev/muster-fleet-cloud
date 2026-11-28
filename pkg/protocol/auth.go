@@ -78,6 +78,10 @@ const (
 	FeatureCallerEnv = "caller-env"
 	// FeatureCLIKeyPinning: the agent pins CLI identity keys per token.
 	FeatureCLIKeyPinning = "cli-key-pinning"
+	// FeatureE2EV2: the agent speaks end-to-end encryption v2 (forward
+	// secret, hybrid X25519 + ML-KEM-768). Informational only: the relay
+	// relays this list, so peers never trust it for security decisions.
+	FeatureE2EV2 = "e2e-v2"
 )
 
 // SessionInfo is the JSON payload of a SESSION_INFO frame (relay -> agent).
@@ -108,7 +112,39 @@ type ErrorPayload struct {
 
 // KeyExchange is the JSON payload of KEY_EXCHANGE and KEY_EXCHANGE_ACK frames.
 type KeyExchange struct {
+	// PublicKey is the sender's long-lived X25519 identity key (base64).
 	PublicKey string `json:"public_key"`
+	// E2E carries the end-to-end encryption v2 handshake. Peers that only
+	// speak v1 ignore it. See docs/E2E-PROTOCOL.md.
+	E2E *E2EKeyExchange `json:"e2e,omitempty"`
+}
+
+// E2EKeyExchange is the v2 handshake part of a KEY_EXCHANGE (CLI -> agent,
+// message 1) or KEY_EXCHANGE_ACK (agent -> CLI, message 2). All keys and
+// ciphertexts are standard base64.
+type E2EKeyExchange struct {
+	// Versions lists the E2E versions the sender supports (2).
+	Versions []int `json:"versions"`
+	// Ephemeral is the sender's per-handshake X25519 public key.
+	Ephemeral string `json:"eph,omitempty"`
+	// KEMKey is an ML-KEM-768 encapsulation key: the CLI's per-handshake
+	// key in message 1, the agent's long-lived (pinned) key in message 2.
+	KEMKey string `json:"kem_key,omitempty"`
+	// KEMCiphertext (message 2 only) encapsulates to the CLI's KEMKey.
+	KEMCiphertext string `json:"kem_ct,omitempty"`
+}
+
+// Supports reports whether e lists E2E version v.
+func (e *E2EKeyExchange) Supports(v int) bool {
+	if e == nil {
+		return false
+	}
+	for _, x := range e.Versions {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$`)
