@@ -1,11 +1,11 @@
 VERSION ?= 0.1.0
 LDFLAGS = -ldflags="-s -w -X main.version=$(VERSION)"
 
-.PHONY: all build agent tunnel clean test dist release
+.PHONY: all build agent tunnel crypt clean test dist release
 
 all: build
 
-build: agent tunnel
+build: agent tunnel crypt
 
 agent:
 	go build $(LDFLAGS) -o muster-agent ./cmd/muster-agent
@@ -13,8 +13,11 @@ agent:
 tunnel:
 	go build $(LDFLAGS) -o muster-tunnel ./cmd/muster-tunnel
 
+crypt:
+	go build $(LDFLAGS) -o muster-crypt ./cmd/muster-crypt
+
 clean:
-	rm -f muster-agent muster-tunnel
+	rm -f muster-agent muster-tunnel muster-crypt
 	rm -rf dist
 
 test:
@@ -35,6 +38,10 @@ dist:
 	GOOS=linux GOARCH=arm64 go build $(LDFLAGS) -o dist/muster-tunnel-linux-arm64 ./cmd/muster-tunnel
 	GOOS=darwin GOARCH=amd64 go build $(LDFLAGS) -o dist/muster-tunnel-darwin-amd64 ./cmd/muster-tunnel
 	GOOS=darwin GOARCH=arm64 go build $(LDFLAGS) -o dist/muster-tunnel-darwin-arm64 ./cmd/muster-tunnel
+	GOOS=linux GOARCH=amd64 go build $(LDFLAGS) -o dist/muster-crypt-linux-amd64 ./cmd/muster-crypt
+	GOOS=linux GOARCH=arm64 go build $(LDFLAGS) -o dist/muster-crypt-linux-arm64 ./cmd/muster-crypt
+	GOOS=darwin GOARCH=amd64 go build $(LDFLAGS) -o dist/muster-crypt-darwin-amd64 ./cmd/muster-crypt
+	GOOS=darwin GOARCH=arm64 go build $(LDFLAGS) -o dist/muster-crypt-darwin-arm64 ./cmd/muster-crypt
 
 # Build dist + generate checksums for GitHub release upload
 release: clean dist
