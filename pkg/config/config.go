@@ -98,7 +98,35 @@ func DefaultAllowedCommands() []string {
 		"muster rollout status",
 		"muster promote",
 		"muster abort",
+		// Read-only failure analysis (agent 0.6.1). The executor limits it
+		// to `muster explain [service] [--json] [--no-verify]`: --fix (runs fixes) and
+		// --log (reads any file) are refused whatever the allowlist says.
+		"muster explain",
 	}
+}
+
+// ExplainCommand is the allowlist entry for `muster explain`.
+const ExplainCommand = "muster explain"
+
+// migrateAllowedCommands adds entries introduced after a config was written
+// when they expose nothing new. `muster explain` only reads the deploy logs
+// that `muster logs` already streams (plus the offline rules engine), so a
+// config allowing "muster logs" gets "muster explain" too. The file itself
+// is not rewritten.
+func migrateAllowedCommands(cmds []string) []string {
+	hasLogs := false
+	for _, c := range cmds {
+		switch c {
+		case ExplainCommand:
+			return cmds
+		case "muster logs":
+			hasLogs = true
+		}
+	}
+	if !hasLogs {
+		return cmds
+	}
+	return append(cmds, ExplainCommand)
 }
 
 // DefaultAgentConfig returns sensible defaults for the agent.
@@ -157,6 +185,7 @@ func LoadAgentConfigFrom(path string) (*AgentConfig, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	cfg.AllowedCommands = migrateAllowedCommands(cfg.AllowedCommands)
 	return cfg, nil
 }
 

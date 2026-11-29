@@ -195,3 +195,30 @@ func TestDefaultAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestExplainAllowedReadOnly(t *testing.T) {
+	// Even an operator allowlist that names --fix cannot make explain run fixes.
+	e := NewExecutor(ExecutorOptions{AllowedCommands: append(config.DefaultAllowedCommands(), "muster explain --fix")})
+	ok := []string{"muster explain", "muster explain --json", "muster explain api --json", "muster explain --json api",
+		"muster explain api_v1", "muster explain 'web'", "muster explain api --json --no-verify", "muster explain --last --json"}
+	bad := []string{"muster explain --fix", "muster explain api --fix --yes", "muster explain --json --fix",
+		"muster explain --log /etc/passwd", "muster explain --log=/etc/shadow", "muster explain api web",
+		"muster explain -f", "muster explain ../x", "muster explain api --minimal", "muster explain --exit-code 1", "muster explain --rules", "muster explainx"}
+	for _, c := range ok {
+		if _, err := e.BuildCommand(context.Background(), &protocol.CommandRequest{Action: "exec", Command: c}); err != nil {
+			t.Errorf("%q rejected: %v", c, err)
+		}
+	}
+	for _, c := range bad {
+		if _, err := e.BuildCommand(context.Background(), &protocol.CommandRequest{Action: "exec", Command: c}); err == nil {
+			t.Errorf("%q allowed", c)
+		}
+	}
+}
+
+func TestExplainNotAllowedWithoutEntry(t *testing.T) {
+	e := NewExecutor(ExecutorOptions{AllowedCommands: []string{"muster status"}})
+	if _, err := e.BuildCommand(context.Background(), &protocol.CommandRequest{Action: "exec", Command: "muster explain --json"}); err == nil {
+		t.Fatal("explain allowed without an allowlist entry")
+	}
+}

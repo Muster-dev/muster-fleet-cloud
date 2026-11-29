@@ -383,6 +383,11 @@ existing configs keep their list, edit `allowed_commands` to change it):
 | `muster history`      | read-only |
 | `muster --version`    | read-only |
 | `muster hooks verify` | read-only part of `muster hooks` (`approve`/`lock`/`unlock` stay blocked) |
+| `muster explain`      | read-only (agent 0.6.1). Only `muster explain [service] [--json] [--last] [--no-verify]` runs: `--fix`, `--log` and any other argument are refused even if listed |
+
+Configs that allow `muster logs` get `muster explain` when loaded (agent
+0.6.1+): it reads the same deploy logs, so it adds no new access. The file
+is not rewritten.
 
 Matching is word by word on the split argv, as a prefix: `muster hooks
 verify` does not allow `muster hooks approve`, and `muster --version` does

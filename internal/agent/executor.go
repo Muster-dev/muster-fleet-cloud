@@ -191,6 +191,32 @@ func (e *Executor) allowed(argv []string) bool {
 	return false
 }
 
+// checkRestrictedArgs narrows commands whose allowlist entry would otherwise
+// accept any arguments. `muster explain` is read-only only in the form
+// `muster explain [service] [--json] [--last] [--no-verify]`: `--fix` runs
+// the suggested fix and
+// `--log FILE` reads an arbitrary file, so every other argument is refused,
+// even when an operator lists "muster explain --fix" in allowed_commands.
+func checkRestrictedArgs(argv []string) error {
+	if len(argv) < 2 || argv[0] != "muster" || argv[1] != "explain" {
+		return nil
+	}
+	services := 0
+	for _, a := range argv[2:] {
+		switch {
+		case a == "--json", a == "--last", a == "--no-verify":
+		case serviceRe.MatchString(a):
+			services++
+			if services > 1 {
+				return fmt.Errorf("muster explain takes at most one service")
+			}
+		default:
+			return fmt.Errorf("muster explain argument %q is not allowed (only a service name, --json, --last and --no-verify)", a)
+		}
+	}
+	return nil
+}
+
 // BuildCommand turns a request into an *exec.Cmd after validation. The
 // command is not bound to ctx: Execute handles cancellation (it must kill the
 // whole process group, not just the leader).
@@ -231,6 +257,9 @@ func (e *Executor) BuildCommand(_ context.Context, req *CommandRequest) (*exec.C
 		}
 		if !e.allowed(argv) {
 			return nil, fmt.Errorf("command rejected: %q not in allowlist", req.Command)
+		}
+		if err := checkRestrictedArgs(argv); err != nil {
+			return nil, fmt.Errorf("command rejected: %w", err)
 		}
 		bin := argv[0]
 		if bin == "muster" {

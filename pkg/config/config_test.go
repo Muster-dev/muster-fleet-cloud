@@ -52,3 +52,46 @@ func TestCLIConfigRoundTrip(t *testing.T) {
 		t.Errorf("perms %o", st.Mode().Perm())
 	}
 }
+
+func TestDefaultAllowlistHasExplain(t *testing.T) {
+	found := false
+	for _, c := range DefaultAllowedCommands() {
+		if c == ExplainCommand {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("muster explain missing from the default allowlist")
+	}
+}
+
+func TestLoadMigratesExplain(t *testing.T) {
+	cases := []struct {
+		name string
+		cmds string
+		want bool
+	}{
+		{"old default with logs", `["muster deploy","muster status","muster logs"]`, true},
+		{"already present", `["muster logs","muster explain"]`, true},
+		{"no logs", `["muster deploy","muster status"]`, false},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(t.TempDir(), "agent.json")
+		if err := os.WriteFile(path, []byte(`{"allowed_commands":`+tc.cmds+`}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadAgentConfigFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, c := range cfg.AllowedCommands {
+			if c == ExplainCommand {
+				n++
+			}
+		}
+		if (n == 1) != tc.want || n > 1 {
+			t.Errorf("%s: explain count %d, want present=%v (%v)", tc.name, n, tc.want, cfg.AllowedCommands)
+		}
+	}
+}
