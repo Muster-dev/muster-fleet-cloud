@@ -37,7 +37,7 @@ func cmdPair(args []string) int {
 		fmt.Fprintln(os.Stderr, "Usage: muster-agent pair [--name prod-1] [--project /opt/app] [--mode muster|push] [--relay wss://relay.getmuster.dev] [--no-qr] [--config PATH]")
 		fmt.Fprintln(os.Stderr)
 		fmt.Fprintln(os.Stderr, "Shows a code and a QR code. Approve it at the printed URL (signed in to Fleet Cloud),")
-		fmt.Fprintln(os.Stderr, "and this machine joins your org. No tokens to copy.")
+		fmt.Fprintln(os.Stderr, "and this server joins your account. No tokens to copy.")
 		fmt.Fprintln(os.Stderr)
 		fs.PrintDefaults()
 	}
@@ -76,7 +76,7 @@ func cmdPair(args []string) int {
 		projectSet = projectSet || existing.Project.Dir != ""
 		if existing.Relay.Token != "" && !agent.IsJoinToken(existing.Relay.Token) {
 			fmt.Printf("Note: %s already holds an enrolled agent (%s, org %s).\n", *configPath, existing.Identity.Name, existing.Identity.OrgID)
-			fmt.Println("      Pairing replaces it on this machine; revoke the old agent in the dashboard.")
+			fmt.Println("      Pairing replaces it on this server; revoke the old agent in the dashboard.")
 			fmt.Println()
 		}
 	}
@@ -115,7 +115,7 @@ func cmdPair(args []string) int {
 		fmt.Fprintln(os.Stderr, "\nCancelled.")
 		return 130
 	case errors.Is(err, pair.ErrDenied):
-		fmt.Fprintln(os.Stderr, "Pairing was denied in the dashboard. Nothing was changed on this machine.")
+		fmt.Fprintln(os.Stderr, "Pairing was denied in the dashboard. Nothing was changed on this server.")
 		return 1
 	case errors.Is(err, pair.ErrExpired):
 		fmt.Fprintln(os.Stderr, "The pairing code expired before it was approved. Run 'muster-agent pair' again.")
@@ -125,7 +125,7 @@ func cmdPair(args []string) int {
 		return 1
 	}
 
-	fmt.Printf("Approved as %s (org %s). Enrolling...\n", res.Name, res.OrgID)
+	fmt.Printf("Approved as %s. Enrolling...\n", res.Name)
 	resp, keys, err := enroll(enrollParams{
 		configPath: *configPath, relayURL: urls.WS, token: res.JoinToken, orgID: res.OrgID,
 		name: res.Name, projectDir: *projectDir, mode: *mode, musterPath: *musterPath, quiet: true,
@@ -136,7 +136,7 @@ func cmdPair(args []string) int {
 	}
 
 	fmt.Println()
-	fmt.Printf("Paired: %s (org %s)\n", resp.Name, resp.OrgID)
+	fmt.Printf("Paired: %s\n", resp.Name)
 	fmt.Printf("  Config: %s (node credential, mode 0600)\n", *configPath)
 	fmt.Printf("  Key:    %s\n", crypto.Fingerprint(keys.PublicKey))
 	fmt.Println()
@@ -149,7 +149,7 @@ func printPairPrompt(start *pair.StartResponse, showQR, tty bool) {
 	if tty {
 		bold, reset = "\x1b[1m", "\x1b[0m"
 	}
-	fmt.Printf("%sConnect this machine to Muster Fleet Cloud%s\n\n", bold, reset)
+	fmt.Printf("%sConnect this server to Muster Fleet Cloud%s\n\n", bold, reset)
 	if showQR {
 		if err := termui.RenderQR(os.Stdout, start.VerificationURIComplete); err == nil {
 			fmt.Println()
