@@ -85,13 +85,13 @@ func TestLoadMigratesExplain(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := 0
-		for _, c := range cfg.AllowedCommands {
+		for _, c := range cfg.EffectiveCommands() {
 			if c == ExplainCommand {
 				n++
 			}
 		}
 		if (n == 1) != tc.want || n > 1 {
-			t.Errorf("%s: explain count %d, want present=%v (%v)", tc.name, n, tc.want, cfg.AllowedCommands)
+			t.Errorf("%s: explain count %d, want present=%v (%v)", tc.name, n, tc.want, cfg.EffectiveCommands())
 		}
 	}
 }

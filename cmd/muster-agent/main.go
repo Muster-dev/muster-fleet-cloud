@@ -40,6 +40,10 @@ func main() {
 		cmdStatus(os.Args[2:])
 	case "trust":
 		cmdTrust(os.Args[2:])
+	case "allowlist":
+		os.Exit(cmdAllowlist(os.Args[2:], os.Stdout, os.Stderr))
+	case "config":
+		os.Exit(cmdConfig(os.Args[2:], os.Stdout, os.Stderr))
 	case "version", "--version", "-v":
 		fmt.Printf("muster-agent %s\n", version)
 	case "--help", "-h", "help":
@@ -61,6 +65,8 @@ func printUsage() {
 	fmt.Println("  install-service  Run the agent at boot (systemd / launchd; --user for per-user)")
 	fmt.Println("  status           Show agent configuration (--connected: exit 0 only if online)")
 	fmt.Println("  trust            List, add or reset pinned CLI keys (trust list|add|reset)")
+	fmt.Println("  allowlist        Show the commands this agent runs and where the list comes from")
+	fmt.Println("  config           Config maintenance (config migrate-allowlist)")
 	fmt.Println("  version          Print version")
 	fmt.Println()
 	fmt.Println("All commands accept --config <path> (default: $MUSTER_AGENT_CONFIG or ~/.muster-agent/config.json).")
@@ -207,7 +213,12 @@ func cmdStatus(args []string) {
 	if cfg.AllowShell {
 		fmt.Printf("Commands:   ANY (allow_shell is on)\n")
 	} else {
-		fmt.Printf("Commands:   %s\n", strings.Join(cfg.AllowedCommands, ", "))
+		al := cfg.EffectiveAllowlist()
+		fmt.Printf("Commands:   %s\n", strings.Join(al.Commands, ", "))
+		fmt.Printf("Allowlist:  %s\n", allowlistSourceText(al))
+		if len(al.MissingDefaults) > 0 {
+			fmt.Printf("            not allowed: %s (run 'muster-agent config migrate-allowlist')\n", strings.Join(al.MissingDefaults, ", "))
+		}
 	}
 	fmt.Printf("Config:     %s\n", *configPath)
 	switch {

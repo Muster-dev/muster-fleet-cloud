@@ -12,15 +12,8 @@
     "mode": "muster"
   },
   "muster_path": "/usr/local/bin/muster",
-  "allowed_commands": [
-    "muster deploy",
-    "muster status",
-    "muster rollback",
-    "muster logs",
-    "muster history",
-    "muster --version",
-    "muster hooks verify"
-  ],
+  "extra_commands": [],
+  "denied_commands": [],
   "allow_shell": false,
   "allow_plaintext": false,
   "cli_key_policy": "tofu",

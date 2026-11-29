@@ -13,8 +13,18 @@ type AgentConfig struct {
 	Identity IdentityConfig `json:"identity"`
 	Project  ProjectConfig  `json:"project"`
 
-	MusterPath      string   `json:"muster_path,omitempty"`
+	MusterPath string `json:"muster_path,omitempty"`
+	// AllowedCommands is the legacy explicit exec allowlist. When set (even
+	// to []), it replaces DefaultAllowedCommands, so commands added in later
+	// agent versions stay blocked; `muster-agent config migrate-allowlist`
+	// converts it to ExtraCommands/DeniedCommands. Use EffectiveAllowlist,
+	// not this field, to decide what may run.
 	AllowedCommands []string `json:"allowed_commands,omitempty"`
+	// ExtraCommands are allowed on top of the versioned defaults.
+	ExtraCommands []string `json:"extra_commands,omitempty"`
+	// DeniedCommands are removed from the defaults (an entry removes every
+	// default it covers as a word prefix).
+	DeniedCommands []string `json:"denied_commands,omitempty"`
 	// AllowShell lets "exec" commands run through `bash -c` with no allowlist
 	// check. Anyone holding a CLI token for the org can then run anything on
 	// this machine. Off by default.
@@ -76,8 +86,8 @@ func ValidCLIKeyPolicy(p string) bool {
 	return false
 }
 
-// DefaultAllowedCommands is the exec allowlist written by `muster-agent
-// join`. Entries match word by word as a prefix of the command's argv
+// DefaultAllowedCommands is the versioned default exec allowlist (the base
+// of EffectiveAllowlist unless a legacy allowed_commands list is set). Entries match word by word as a prefix of the command's argv
 // ("muster deploy" allows "muster deploy api --force"). Only subcommands
 // of the muster CLI are listed (restart and hooks status arrive in muster
 // 0.7); "muster hooks verify" and "muster hooks status" are the read-only
@@ -108,10 +118,11 @@ func DefaultAllowedCommands() []string {
 // ExplainCommand is the allowlist entry for `muster explain`.
 const ExplainCommand = "muster explain"
 
-// migrateAllowedCommands adds entries introduced after a config was written
-// when they expose nothing new. `muster explain` only reads the deploy logs
-// that `muster logs` already streams (plus the offline rules engine), so a
-// config allowing "muster logs" gets "muster explain" too. The file itself
+// migrateAllowedCommands adds entries introduced after a legacy
+// allowed_commands list was written when they expose nothing new. `muster
+// explain` only reads the deploy logs that `muster logs` already streams
+// (plus the offline rules engine), so a list allowing "muster logs" gets
+// "muster explain" too. Applied when the allowlist is resolved; the file
 // is not rewritten.
 func migrateAllowedCommands(cmds []string) []string {
 	hasLogs := false
@@ -133,7 +144,6 @@ func migrateAllowedCommands(cmds []string) []string {
 func DefaultAgentConfig() *AgentConfig {
 	return &AgentConfig{
 		MusterPath:         "muster",
-		AllowedCommands:    DefaultAllowedCommands(),
 		ReconnectBaseDelay: "1s",
 		ReconnectMaxDelay:  "60s",
 	}
@@ -185,7 +195,6 @@ func LoadAgentConfigFrom(path string) (*AgentConfig, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	cfg.AllowedCommands = migrateAllowedCommands(cfg.AllowedCommands)
 	return cfg, nil
 }
 

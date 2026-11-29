@@ -135,7 +135,7 @@ func New(cfg *config.AgentConfig, keys *crypto.KeyPair, opts Options) (*Agent, e
 		logf:       opts.Logf,
 		executor: NewExecutor(ExecutorOptions{
 			MusterPath:      cfg.MusterPath,
-			AllowedCommands: cfg.AllowedCommands,
+			AllowedCommands: cfg.EffectiveCommands(),
 			DefaultCwd:      cfg.Project.Dir,
 			AllowShell:      cfg.AllowShell,
 			AllowPush:       cfg.Project.Mode == "push",
@@ -167,6 +167,9 @@ func (a *Agent) KEMPublicKey() []byte { return a.kem.EncapsulationKey().Bytes() 
 // Run starts the agent with automatic reconnection. It returns when ctx is
 // cancelled or the relay permanently rejects the credential (revoked).
 func (a *Agent) Run(ctx context.Context) error {
+	if w := a.cfg.LegacyAllowlistWarning(); w != "" && !a.cfg.AllowShell {
+		a.logf("warning: %s", w)
+	}
 	rcfg := tunnel.DefaultReconnectConfig()
 	if d, err := time.ParseDuration(a.cfg.ReconnectBaseDelay); err == nil && d > 0 {
 		rcfg.BaseDelay = d
@@ -263,7 +266,7 @@ func (a *Agent) Hello() protocol.AgentHello {
 		Arch:            runtime.GOARCH,
 		Mode:            mode,
 		ProjectDir:      projectDir,
-		AllowedCommands: append([]string(nil), a.cfg.AllowedCommands...),
+		AllowedCommands: append([]string(nil), a.executor.opts.AllowedCommands...),
 		AllowShell:      a.cfg.AllowShell,
 		Features:        features,
 	}

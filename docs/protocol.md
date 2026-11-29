@@ -223,7 +223,7 @@ The last five fields are new in v1.2 (older agents omit them):
 |--------------------|---------|
 | `mode`             | Project mode, `muster` or `push` (push also accepts `push_hook`) |
 | `project_dir`      | A project directory is configured **and exists**. The path is never sent |
-| `allowed_commands` | The exec allowlist (word-prefix entries, see [Agent command policy](#agent-command-policy)) |
+| `allowed_commands` | The effective exec allowlist (word-prefix entries, see [Agent command policy](#agent-command-policy)) |
 | `allow_shell`      | `exec` runs through `bash -c` with no allowlist |
 | `features`         | `cancel` (honours COMMAND_CANCEL / SESSION_CLOSED), `caller-env`, `e2e-v2` (v0.5.0; informational only, since it passes through the relay), `cli-key-pinning` (policy is not `off`) |
 
@@ -357,8 +357,8 @@ without session state. The box MAC authenticates it.
 
 - `exec`: the command line is split into argv **without a shell**. Unquoted
   shell metacharacters (`; & | < > $ \` ( )` and newlines) are rejected, and
-  the leading words must match an `allowed_commands` entry ("muster deploy"
-  allows `muster deploy api`). The binary is executed directly, and `muster`
+  the leading words must match an entry of the effective allowlist
+  ("muster deploy" allows `muster deploy api`; see below). The binary is executed directly, and `muster`
   maps to `muster_path`. `allow_shell: true` switches to `bash -c` with no
   allowlist. Only enable it if every CLI token holder of the org may run
   anything on the machine.
@@ -371,23 +371,54 @@ without session state. The box MAC authenticates it.
   variables below are overwritten by the agent, whatever `env` says.
 - `cwd` must be absolute. At most 4 commands run concurrently (`E_AGENT_BUSY`).
 
-**Default allowlist** (`muster-agent join` writes it into new configs;
-existing configs keep their list, edit `allowed_commands` to change it):
+**Effective allowlist.** The agent builds it from the versioned defaults
+of its own build (table below), so commands added in a later agent version
+are allowed after an update:
 
-| Entry                 | Notes |
-|-----------------------|-------|
-| `muster deploy`       | any arguments (`muster deploy api --force`) |
-| `muster status`       | |
-| `muster rollback`     | |
-| `muster logs`         | streams until stopped. muster has no `--tail` mode yet, so a follow can't be prevented; v1.2 CLIs end it with COMMAND_CANCEL |
-| `muster history`      | read-only |
-| `muster --version`    | read-only |
-| `muster hooks verify` | read-only part of `muster hooks` (`approve`/`lock`/`unlock` stay blocked) |
-| `muster explain`      | read-only (agent 0.6.1). Only `muster explain [service] [--json] [--last] [--no-verify]` runs: `--fix`, `--log` and any other argument are refused even if listed |
+```
+effective = (defaults − denied_commands) + extra_commands
+```
 
-Configs that allow `muster logs` get `muster explain` when loaded (agent
-0.6.1+): it reads the same deploy logs, so it adds no new access. The file
-is not rewritten.
+- `extra_commands`: entries added on top of the defaults (`"muster env list"`).
+- `denied_commands`: removes every default entry it covers as a word prefix
+  (`"muster hooks"` removes both `muster hooks` entries). `extra_commands`
+  are added afterwards, so denying `muster deploy` and adding
+  `muster deploy api` allows deploying only `api`. An entry listed in both
+  is denied.
+- **Legacy `allowed_commands`** (configs written by `join`/`pair` before
+  agent 0.6.3, or edited by hand): an explicit list, even `[]`, replaces the
+  defaults and is never widened silently, so new default commands stay
+  blocked. The one exception (agent 0.6.1+): a list allowing `muster logs`
+  also gets `muster explain`, which reads the same logs. `extra_commands`
+  and `denied_commands` still apply on top. At startup the agent logs one
+  warning naming the default commands the list leaves out.
+  `muster-agent config migrate-allowlist [--dry-run]` converts the list to
+  `extra_commands`/`denied_commands` relative to the current defaults (what
+  runs today is unchanged) and rewrites the config atomically with mode 0600.
+- `muster-agent allowlist [--json]` prints the effective list and its source
+  (`status` shows it too). AGENT_HELLO reports the effective list.
+- The executor's hard restrictions win over every list: `muster explain`
+  accepts only `[service] [--json] [--last] [--no-verify]` even if
+  `muster explain --fix` is in `extra_commands`, and shell metacharacters,
+  loader env vars and `push_hook` outside push mode are always refused.
+
+**Default allowlist** (agent 0.6.3; new configs no longer copy it into the file):
+
+| Entry                   | Notes |
+|-------------------------|-------|
+| `muster deploy`         | any arguments (`muster deploy api --force`) |
+| `muster status`         | |
+| `muster rollback`       | |
+| `muster logs`           | streams until stopped. muster has no `--tail` mode yet, so a follow can't be prevented; v1.2 CLIs end it with COMMAND_CANCEL |
+| `muster history`        | read-only |
+| `muster --version`      | read-only |
+| `muster hooks verify`   | read-only part of `muster hooks` (`approve`/`lock`/`unlock` stay blocked) |
+| `muster hooks status`   | read-only (muster 0.7) |
+| `muster restart`        | muster 0.7 |
+| `muster rollout status` | read-only (muster 0.8) |
+| `muster promote`        | continue a paused rollout (muster 0.8) |
+| `muster abort`          | roll a paused rollout back to stable (muster 0.8) |
+| `muster explain`        | read-only (agent 0.6.1). Only `muster explain [service] [--json] [--last] [--no-verify]` runs: `--fix`, `--log` and any other argument are refused even if listed |
 
 Matching is word by word on the split argv, as a prefix: `muster hooks
 verify` does not allow `muster hooks approve`, and `muster --version` does
@@ -499,8 +530,8 @@ agent stops instead of retrying, and `muster-agent run` exits 1.
   "identity": { "org_id": "org_x", "name": "prod-1" },
   "project":  { "dir": "/opt/myapp", "mode": "muster" },
   "muster_path": "/usr/local/bin/muster",
-  "allowed_commands": ["muster deploy", "muster status", "muster rollback", "muster logs",
-                       "muster history", "muster --version", "muster hooks verify"],
+  "extra_commands": ["muster env list"],
+  "denied_commands": ["muster restart"],
   "allow_shell": false,
   "allow_plaintext": false,
   "cli_key_policy": "tofu",
@@ -555,8 +586,10 @@ logged on v1.1 agents ("unhandled message type").
 | v1.2 agent ← v1.1 relay | Works. No SESSION_INFO, so caller env says `cloud` with no caller, `tofu` can't pin (no token ID), and `strict` rejects everything |
 | Same token from a v1.2 tunnel, then a v1.1 tunnel (`tofu`) | **Break:** once pinned, the per-session key of the v1.1 tunnel is rejected. Upgrade the tunnel or run `muster-agent trust reset <token-id>` |
 
-Default allowlist changes apply only to configs written by `join` after the
-upgrade.
+Default allowlist changes reach every config without `allowed_commands`
+after an agent update. Configs with a legacy `allowed_commands` list keep
+it (see [Agent command policy](#agent-command-policy)) until
+`muster-agent config migrate-allowlist` is run.
 
 For E2E v2 (v0.5.0) compatibility, see the matrix in
 [E2E-PROTOCOL.md](E2E-PROTOCOL.md#negotiation-downgrade-protection-and-compatibility).

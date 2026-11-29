@@ -222,3 +222,26 @@ func TestExplainNotAllowedWithoutEntry(t *testing.T) {
 		t.Fatal("explain allowed without an allowlist entry")
 	}
 }
+
+func TestExtraCommandsCannotLiftHardRestrictions(t *testing.T) {
+	cfg := config.DefaultAgentConfig()
+	cfg.ExtraCommands = []string{"muster explain --fix", "muster explain --log", "muster env list"}
+	cfg.DeniedCommands = []string{"muster deploy"}
+	e := NewExecutor(ExecutorOptions{AllowedCommands: cfg.EffectiveCommands()})
+	ok := []string{"muster env list --json", "muster explain api --json", "muster promote api"}
+	bad := []string{"muster explain --fix", "muster explain --log /etc/passwd", "muster deploy api",
+		"muster env list; rm -rf /", "muster hooks approve"}
+	for _, c := range ok {
+		if _, err := e.BuildCommand(context.Background(), &protocol.CommandRequest{Action: "exec", Command: c}); err != nil {
+			t.Errorf("%q rejected: %v", c, err)
+		}
+	}
+	for _, c := range bad {
+		if _, err := e.BuildCommand(context.Background(), &protocol.CommandRequest{Action: "exec", Command: c}); err == nil {
+			t.Errorf("%q allowed", c)
+		}
+	}
+	if _, err := e.BuildCommand(context.Background(), &protocol.CommandRequest{Action: "deploy", Services: []string{"api"}}); err == nil {
+		t.Error("deploy action allowed although muster deploy is denied")
+	}
+}

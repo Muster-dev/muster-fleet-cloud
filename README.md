@@ -126,7 +126,7 @@ Output streams back in real time, and the exit code is the remote command's. Ctr
 - **End-to-end encryption.** Commands, output and results are sealed with NaCl box (X25519 + XSalsa20-Poly1305) between the CLI's key (`~/.muster/cloud_keys`) and the agent's key. The relay only sees routing headers. Agents reject unencrypted commands, replayed messages and stale timestamps.
 - **Org isolation.** The relay derives the org from the credential and routes only inside it.
 - **Credentials.** Join tokens are one-time and expire (24 h default). Node credentials can be revoked from the dashboard (`DELETE /api/v1/agents/{name}`). Revocation drops the connection, and the agent exits instead of retrying. All tokens are stored hashed on the relay.
-- **Agent command policy.** `exec` runs **without a shell**. The command must match `allowed_commands` word for word as a prefix (`"muster deploy"` allows `muster deploy api`), and shell metacharacters (`; | & $ \` > <`…) are rejected. `push` (piped hook scripts) only works when the agent is in `push` mode. Set `"allow_shell": true` only if every holder of a CLI token for the org may run arbitrary commands on that machine.
+- **Agent command policy.** `exec` runs **without a shell**. The command must match an entry of the effective allowlist word for word as a prefix (`"muster deploy"` allows `muster deploy api`), and shell metacharacters (`; | & $ \` > <`…) are rejected. `push` (piped hook scripts) only works when the agent is in `push` mode. Set `"allow_shell": true` only if every holder of a CLI token for the org may run arbitrary commands on that machine.
 - **CLI key pinning.** Agents pin each CLI token's key on first use (`cli_key_policy: tofu`) and reject a different key for that token afterwards, so the relay can't pose as a CLI that already talked to the agent. `strict` accepts only keys added with `muster-agent trust add`. See [docs/protocol.md](docs/protocol.md#cli-key-pinning-v12) for the remaining first-contact gap.
 - **Caller context.** Every command gets `MUSTER_VIA_AGENT=1`, `MUSTER_CLOUD_CALLER=<CLI token name>` and `MUSTER_DEPLOY_SOURCE=cloud:<token name>`, set by the agent from what the relay reports. `--env` can't override them.
 - **Transport.** The token goes in the first frame, never in a URL or HTTP header. Clients refuse `ws://` to non-local hosts.
@@ -145,11 +145,15 @@ Written by `muster-agent pair` or `join`. See `deploy/agent.json.example`.
 | `project.dir` | Default working directory for commands |
 | `project.mode` | `muster` (run allowlisted muster commands) or `push` (also accept hook scripts) |
 | `muster_path` | Path to the muster binary (`muster` in commands maps to this) |
-| `allowed_commands` | Command prefixes the agent will run (argv match, no shell) |
+| `extra_commands` | Command prefixes allowed on top of the built-in defaults (argv match, no shell) |
+| `denied_commands` | Default entries to remove (`"muster hooks"` removes every `muster hooks …` default) |
+| `allowed_commands` | Legacy: an explicit list that replaces the defaults, so commands added in later versions stay blocked. Convert it with `muster-agent config migrate-allowlist` |
 | `allow_shell` | Run `exec` through `bash -c` with no allowlist (default `false`) |
 | `allow_plaintext` | Accept unencrypted commands from legacy CLIs (default `false`) |
 | `cli_key_policy` | `tofu` (default), `strict` or `off`. See CLI key pinning |
 | `reconnect_base_delay` / `reconnect_max_delay` | Backoff bounds |
+
+The allowlist is `(defaults − denied_commands) + extra_commands`, so an agent update brings its new default commands (for example `muster explain`, `muster rollout status`/`promote`/`abort`) without editing the config. `muster-agent allowlist [--json]` shows the effective list and where it comes from. A config with a legacy `allowed_commands` list keeps it as a deliberate restriction: the agent logs a warning at startup listing the default commands it leaves out, and `muster-agent config migrate-allowlist [--dry-run]` rewrites it (atomically, mode 0600) as `extra_commands`/`denied_commands` without changing what runs today. The `muster explain --fix`/`--log` refusal and the other executor checks apply whatever the lists say. Details: [docs/protocol.md](docs/protocol.md#agent-command-policy).
 
 A running agent also writes `agent-state.json` next to the config (connected or not, since when, last heartbeat; no secrets). `muster-agent status --connected` reads it.
 
