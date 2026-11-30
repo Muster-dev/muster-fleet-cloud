@@ -160,10 +160,27 @@ mkdir -p "$PREFIX"
 
 download_binary() {
   _name="$1"; _url="${BASE_URL}/v${VERSION}/${_name}-${OS}-${ARCH}"; _dest="${PREFIX}/${_name}"
+  _tmp="${_dest}.download.$$"
   info "  Downloading ${_name}..."
-  curl -fsSL -o "$_dest" "$_url" || die "Download failed: $_url"
-  chmod 755 "$_dest"
+  curl -fsSL -o "$_tmp" "$_url" || { rm -f "$_tmp"; die "Download failed: $_url"; }
+  # Verify against the release's checksums.txt when it has one
+  _sums="$(curl -fsSL "${BASE_URL}/v${VERSION}/checksums.txt" 2>/dev/null || true)"
+  if [ -n "$_sums" ]; then
+    _want="$(printf '%s\n' "$_sums" | awk -v f="${_name}-${OS}-${ARCH}" '$2 == f || $2 == "*" f { print $1; exit }')"
+    if command -v sha256sum >/dev/null 2>&1; then _got="$(sha256sum "$_tmp" | cut -d' ' -f1)"
+    else _got="$(shasum -a 256 "$_tmp" | cut -d' ' -f1)"; fi
+    if [ -n "$_want" ] && [ "$_want" != "$_got" ]; then
+      rm -f "$_tmp"; die "Checksum mismatch for ${_name} (expected ${_want}, got ${_got})"
+    fi
+  fi
+  chmod 755 "$_tmp"
+  # mv replaces the file even while the old binary is running (writing over a
+  # running executable fails with "Text file busy")
+  mv -f "$_tmp" "$_dest" || { rm -f "$_tmp"; die "Could not install ${_dest}"; }
   info "  Installed ${_dest}"
+  if [ "$_name" = "muster-agent" ] && pgrep -x muster-agent >/dev/null 2>&1; then
+    info "  muster-agent is running: restart it to use the new version (systemctl restart muster-agent, or systemctl --user restart muster-agent)"
+  fi
 }
 
 if [ "$INSTALL_AGENT" -eq 1 ]; then download_binary "muster-agent"; fi
